@@ -2,9 +2,7 @@
  * Session Manager for per-user conversation state
  *
  * Stores user sessions as JSON files in telegram_sessions/{user_id}.json
- * Implements thread-per-cwd strategy: new thread created when working directory changes
- *
- * Reference: telegram_bot.py lines 67-210
+ * Implements conversation-per-cwd strategy: new conversation created when working directory changes
  */
 
 import * as fs from 'fs';
@@ -73,7 +71,7 @@ export function saveUserSession(userId: number, session: UserSession): void {
   const sessionData: UserSession = {
     user_id: userId,
     cwd: session.cwd || existingData.cwd || DEFAULT_CWD,
-    thread_id: session.thread_id,
+    conversation: session.conversation,
     created_at: existingData.created_at || new Date().toISOString(),
     last_updated: new Date().toISOString(),
   };
@@ -84,8 +82,8 @@ export function saveUserSession(userId: number, session: UserSession): void {
 
 /**
  * Set working directory for a user
- * IMPORTANT: This clears the thread_id to force creation of a new thread
- * with the new working directory (thread-per-cwd strategy)
+ * IMPORTANT: This clears the conversation to force creation of a new conversation
+ * with the new working directory (conversation-per-cwd strategy)
  */
 export function setUserCwd(userId: number, cwd: string): void {
   ensureSessionsDir();
@@ -102,17 +100,17 @@ export function setUserCwd(userId: number, cwd: string): void {
     }
   }
 
-  // Update cwd and clear thread_id (new thread will be created)
+  // Update cwd and clear conversation (new conversation will be created)
   const updatedSession: UserSession = {
     user_id: userId,
     cwd: cwd,
-    thread_id: undefined, // Clear thread_id - new thread will be created with new cwd
+    conversation: undefined, // Clear conversation - new one will be created with new cwd
     created_at: sessionData.created_at || new Date().toISOString(),
     last_updated: new Date().toISOString(),
   };
 
   fs.writeFileSync(sessionPath, JSON.stringify(updatedSession, null, 2));
-  console.log(`Set cwd for user ${userId}: ${cwd} (thread_id cleared)`);
+  console.log(`Set cwd for user ${userId}: ${cwd} (conversation cleared)`);
 }
 
 /**
@@ -125,7 +123,7 @@ export function getUserCwd(userId: number): string {
 }
 
 /**
- * Clear user session (removes thread_id, preserves cwd)
+ * Clear user session (removes conversation, preserves cwd)
  * Used for /reset command
  */
 export function clearUserSession(userId: number): void {
@@ -139,11 +137,11 @@ export function clearUserSession(userId: number): void {
     const data = fs.readFileSync(sessionPath, 'utf-8');
     const existingSession: UserSession = JSON.parse(data);
 
-    // Keep cwd, remove thread_id
+    // Keep cwd, remove conversation
     const clearedSession: UserSession = {
       user_id: userId,
       cwd: existingSession.cwd || DEFAULT_CWD,
-      thread_id: undefined, // Clear thread_id
+      conversation: undefined, // Clear conversation
       created_at: existingSession.created_at,
       last_updated: new Date().toISOString(),
     };
@@ -166,7 +164,7 @@ export function getOrCreateSession(userId: number): UserSession {
     session = {
       user_id: userId,
       cwd: DEFAULT_CWD,
-      thread_id: undefined,
+      conversation: undefined,
       created_at: new Date().toISOString(),
       last_updated: new Date().toISOString(),
     };

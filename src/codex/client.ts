@@ -1,90 +1,154 @@
 /**
- * Codex SDK Client Wrapper
+ * Claude SDK Client Wrapper
  *
- * Provides abstraction layer for Codex SDK with thread management
- * Handles thread creation, resumption, and streaming
+ * Provides abstraction layer for Claude SDK with conversation management
+ * Handles message creation, streaming, and conversation history
  */
 
-import { Codex } from '@openai/codex-sdk';
-import { ThreadOptions, ThreadInfo } from './types.js';
+import Anthropic from '@anthropic-ai/sdk';
+import type { MessageParam } from '@anthropic-ai/sdk/resources/messages.js';
 
-// Singleton Codex instance
-let codexInstance: Codex | null = null;
+// Singleton Anthropic client instance
+let anthropicInstance: Anthropic | null = null;
 
 /**
- * Get or create Codex SDK instance
+ * Get or create Anthropic SDK instance
  */
-export function getCodex(): Codex {
-  if (!codexInstance) {
-    codexInstance = new Codex();
+export function getClient(): Anthropic {
+  if (!anthropicInstance) {
+    const apiKey = process.env.ANTHROPIC_API_KEY;
+    if (!apiKey) {
+      throw new Error('ANTHROPIC_API_KEY environment variable is required');
+    }
+    anthropicInstance = new Anthropic({
+      apiKey,
+    });
   }
-  return codexInstance;
+  return anthropicInstance;
 }
 
 /**
- * Create a new thread with specified working directory
+ * Conversation context that replaces Codex threads
+ * Claude API is stateless, so we maintain conversation history
+ */
+export interface ConversationContext {
+  id: string; // Unique conversation ID (generated)
+  messages: MessageParam[];
+  workingDirectory: string;
+}
+
+/**
+ * Create a new conversation context
  *
  * @param workingDirectory - Path to working directory
- * @returns Thread object with id and workingDirectory
+ * @returns Conversation context object
  */
-export function createThread(workingDirectory: string): any {
-  const codex = getCodex();
-  // NOTE: startThread() is synchronous, returns Thread directly (not a Promise)
-  const thread = codex.startThread({ workingDirectory, skipGitRepoCheck: true });
-  return thread;
-}
-
-/**
- * Resume an existing thread by ID
- *
- * @param threadId - Thread ID to resume
- * @param workingDirectory - Working directory (must match original thread)
- * @returns Thread object
- */
-export function resumeThread(threadId: string, workingDirectory: string): any {
-  const codex = getCodex();
-  // NOTE: resumeThread() is synchronous, returns Thread directly (not a Promise)
-  // IMPORTANT: Must pass options when resuming, including skipGitRepoCheck!
-  const thread = codex.resumeThread(threadId, {
+export function createConversation(workingDirectory: string): ConversationContext {
+  return {
+    id: generateConversationId(),
+    messages: [],
     workingDirectory,
-    skipGitRepoCheck: true,
+  };
+}
+
+/**
+ * Add a message to conversation history
+ *
+ * @param conversation - Conversation context
+ * @param role - Message role ('user' or 'assistant')
+ * @param content - Message content
+ */
+export function addMessage(
+  conversation: ConversationContext,
+  role: 'user' | 'assistant',
+  content: string
+): void {
+  conversation.messages.push({
+    role,
+    content,
   });
-  return thread;
 }
 
 /**
- * Run a prompt on a thread with streaming
+ * Run a prompt with streaming response
  *
- * @param thread - Thread object
+ * @param conversation - Conversation context
  * @param prompt - User prompt to execute
- * @returns Async iterator of events
+ * @returns Async stream of events
  */
-export async function runStreaming(thread: any, prompt: string): Promise<any> {
-  return await thread.runStreamed(prompt);
+export async function runStreaming(
+  conversation: ConversationContext,
+  prompt: string
+): Promise<any> {
+  const client = getClient();
+
+  // Add user message to history
+  addMessage(conversation, 'user', prompt);
+
+  // Build system prompt with working directory context
+  const systemPrompt = buildSystemPrompt(conversation.workingDirectory);
+
+  // Create streaming message
+  const stream = await client.messages.stream({
+    model: 'claude-3-5-sonnet-20241022', // Latest Claude 3.5 Sonnet
+    max_tokens: 8192,
+    system: systemPrompt,
+    messages: conversation.messages,
+  });
+
+  return stream;
 }
 
 /**
- * Get or create thread for a user
+ * Build system prompt with context about working directory
  *
- * @param threadId - Existing thread ID (optional)
- * @param workingDirectory - Working directory for new threads
- * @returns Thread object
+ * @param workingDirectory - Working directory path
+ * @returns System prompt string
  */
-export function getOrCreateThread(
-  threadId: string | undefined,
+function buildSystemPrompt(workingDirectory: string): string {
+  return `You are a helpful AI coding assistant with access to the filesystem.
+
+Working Directory: ${workingDirectory}
+
+You can help users with:
+- Writing and modifying code
+- Debugging issues
+- Explaining code
+- Running commands and scripts
+- Managing files and directories
+
+When writing code or making changes:
+1. Be precise and careful
+2. Explain what you're doing
+3. Consider edge cases and error handling
+4. Follow best practices for the relevant language/framework
+
+All file paths should be relative to the working directory: ${workingDirectory}`;
+}
+
+/**
+ * Generate a unique conversation ID
+ */
+function generateConversationId(): string {
+  return `conv_${Date.now()}_${Math.random().toString(36).substring(2, 15)}`;
+}
+
+/**
+ * Get or create conversation for a user
+ * This replaces the getOrCreateThread function from Codex
+ *
+ * @param conversation - Existing conversation (optional)
+ * @param workingDirectory - Working directory for new conversations
+ * @returns Conversation context
+ */
+export function getOrCreateConversation(
+  conversation: ConversationContext | undefined,
   workingDirectory: string
-): any {
-  if (threadId) {
-    try {
-      // NOTE: resumeThread() is synchronous
-      // IMPORTANT: Must pass workingDirectory to resumeThread!
-      return resumeThread(threadId, workingDirectory);
-    } catch (error) {
-      console.error(`Failed to resume thread ${threadId}, creating new one:`, error);
-      // Fall through to create new thread
-    }
+): ConversationContext {
+  if (conversation && conversation.workingDirectory === workingDirectory) {
+    return conversation;
   }
 
-  // NOTE: createThread() is synchronous
-  return createThread(workingDirectory);
+  // Create new conversation if none exists or working directory changed
+  return createConversation(workingDirectory);
 }

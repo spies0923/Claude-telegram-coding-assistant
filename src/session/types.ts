@@ -2,10 +2,12 @@
  * Session types for per-user conversation management
  */
 
+import type { ConversationContext } from '../codex/client.js';
+
 export interface UserSession {
   user_id: number;
   cwd: string;
-  thread_id?: string;
+  conversation?: ConversationContext;
   created_at: string;
   last_updated: string;
 }
